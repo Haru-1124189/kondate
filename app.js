@@ -281,7 +281,7 @@ const needValue = ck => (isStapleCk(ck) ? 0 : null);
 // ============================================================
 // 画面
 // ============================================================
-const VIEWS = ['plan', 'shop', 'recipes', 'settings'];
+const VIEWS = ['plan', 'shop', 'recipes', 'gomi', 'settings'];
 // 献立は「今週＋来週」の2週間を並べる（来週を考えながら今週も見えるように）
 // 買い物は1週間ずつ。週末（土日）に開いたら来週分を出す
 const isWeekend = () => [0, 6].includes(new Date().getDay());
@@ -311,7 +311,7 @@ function render(force = false) {
   renderHeader();
   for (const v of VIEWS) $('#view-' + v).hidden = v !== ui.view;
   $$('.tabs button').forEach(b => b.classList.toggle('active', b.dataset.view === ui.view));
-  ({ plan: renderPlan, shop: renderShop, recipes: renderRecipes, settings: renderSettings })[ui.view]($('#view-' + ui.view));
+  ({ plan: renderPlan, shop: renderShop, recipes: renderRecipes, gomi: renderGomi, settings: renderSettings })[ui.view]($('#view-' + ui.view));
 }
 document.addEventListener('focusout', () => setTimeout(() => { if (dirty) render(); }, 0));
 
@@ -319,7 +319,7 @@ function renderHeader() {
   const weekly = ui.view === 'plan' || ui.view === 'shop';
   $('#weekNav').hidden = !weekly;
   $('#pageTitle').hidden = weekly;
-  $('#pageTitle').textContent = ui.view === 'recipes' ? '料理リスト' : '設定';
+  $('#pageTitle').textContent = { recipes: '料理リスト', gomi: 'ごみ出し', settings: '設定' }[ui.view] || '';
   if (weekly) {
     const w = viewWeek();
     const m = parseYmd(w);
@@ -1157,6 +1157,8 @@ const actions = {
   },
 };
 
+Object.assign(actions, gomiActions); // ごみタブの操作（gomi.js）
+
 const forms = {
   staple: f => {
     const n = norm(f.elements.n.value);
@@ -1237,6 +1239,7 @@ const saveMemo = el => {
 const fitMemo = el => { el.style.height = 'auto'; el.style.height = el.scrollHeight + 2 + 'px'; };
 document.addEventListener('input', e => {
   if (e.target.id === 'recipeQuery') { ui.recipeQuery = e.target.value; renderRecipeList(); }
+  if (e.target.id === 'gomiQuery') { ui.gomiQuery = e.target.value; renderGomiSearch(); }
   if (e.target.id === 'shopMemo') {
     const el = e.target;
     fitMemo(el);

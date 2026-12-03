@@ -12,7 +12,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon-180.png">
-<link rel="stylesheet" href="style.css?v=19">
+<link rel="stylesheet" href="style.css?v=20">
 </head>
 <body>
 <header class="top">
@@ -32,6 +32,7 @@
   <section id="view-plan" class="view"></section>
   <section id="view-shop" class="view" hidden></section>
   <section id="view-recipes" class="view" hidden></section>
+  <section id="view-gomi" class="view" hidden></section>
   <section id="view-settings" class="view" hidden></section>
 </main>
 
@@ -39,6 +40,7 @@
   <button data-view="plan"><span class="ti">🍚</span>献立</button>
   <button data-view="shop"><span class="ti">🛒</span>買い物</button>
   <button data-view="recipes"><span class="ti">📖</span>料理</button>
+  <button data-view="gomi"><span class="ti">🗑️</span>ごみ</button>
   <button data-view="settings"><span class="ti">⚙️</span>設定</button>
 </nav>
 
@@ -46,7 +48,9 @@
 <div id="toast" class="toast" hidden></div>
 <datalist id="ingList"></datalist>
 
-<script src="presets.js?v=19"></script>
-<script src="app.js?v=19"></script>
+<script src="presets.js?v=20"></script>
+<script src="gomi-data.js?v=20"></script>
+<script src="gomi.js?v=20"></script>
+<script src="app.js?v=20"></script>
 </body>
 </html>
