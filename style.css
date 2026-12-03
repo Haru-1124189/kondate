@@ -410,3 +410,15 @@ dialog#sheet { overflow-y: auto; overscroll-behavior: contain; }
 .gguide-items { margin: 4px 0 0; color: var(--text); font-weight: 400; }
 .field .glist { color: var(--text); font-weight: 400; }
 .tabs button { min-width: 0; }
+/* ごみ：予想・注意・品目一覧 */
+.gpred { display: inline-block; margin-left: 6px; padding: 0 6px; border: 1px dashed var(--muted); border-radius: 6px; font-size: 11px; font-weight: 600; color: var(--muted); vertical-align: 2px; }
+.gnote { width: 100%; font-size: 12px; color: var(--warn); margin-top: 4px; }
+.gc.pred .gdots i { opacity: 0.55; }
+.gc sup { font-size: 9px; color: var(--warn); }
+.gpred-note { margin: 0 0 8px; }
+.gnext span.pred { border: 1px dashed var(--muted); }
+.gnext small { margin-left: 4px; }
+.gquick { margin-top: 2px; }
+.gnear { margin-top: 12px; }
+.glist-all summary { cursor: pointer; color: var(--accent); }
+.glist-all p { color: var(--text); font-weight: 400; font-size: 13px; line-height: 1.7; margin: 6px 0 0; }

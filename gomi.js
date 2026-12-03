@@ -51,12 +51,181 @@ const GOMI_CATS = {
 // 曜日のきまりの並び順
 const GOMI_ORDER = ['moyasu', 'J', 'A', 'H', 'C', 'D', 'E', 'F', 'G', 'funen', 'tokutei', 'keikou'];
 
-const gomiOn = date => GOMI_DATES[date] || [];
-const gomiLast = () => Object.keys(GOMI_DATES).sort().pop();
-function gomiNext(code, from) {
-  return Object.keys(GOMI_DATES).sort().find(d => d >= from && GOMI_DATES[d].includes(code));
+// ============================================================
+// 収集日
+//   市のデータがある期間 → そのまま（祝日の振替も入っとる）
+//   それより先 → 曜日のきまりから予想。市の今までのカレンダーを見ると
+//     ・燃やすごみ（月・木）とプラ（水）は祝日でも収集
+//     ・火曜の資源物（ビン・カン／ペット／新聞・雑誌）は祝日やったら同じ週の金曜に振替
+//     ・廃蛍光管は祝日でもそのまま
+// ============================================================
+const GOMI_KEYS = Object.keys(GOMI_DATES).sort();
+const gomiInData = date => date >= GOMI_KEYS[0] && date <= GOMI_KEYS[GOMI_KEYS.length - 1];
+const gomiLast = () => GOMI_KEYS[GOMI_KEYS.length - 1];
+const GOMI_TUE = { 1: ['A'], 3: ['H'], 4: ['C', 'D'] }; // 第n火曜の資源物
+
+// 日本の祝日（振替休日・国民の休日も）
+const _holidays = {};
+function holidaysOf(y) {
+  if (_holidays[y]) return _holidays[y];
+  const s = new Set();
+  const p = (m, d) => `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  const nthMonday = (m, n) => 1 + ((8 - new Date(y, m - 1, 1).getDay()) % 7) + (n - 1) * 7;
+  [[1, 1], [2, 11], [2, 23], [4, 29], [5, 3], [5, 4], [5, 5], [8, 11], [11, 3], [11, 23]].forEach(([m, d]) => s.add(p(m, d)));
+  s.add(p(1, nthMonday(1, 2))); s.add(p(7, nthMonday(7, 3))); s.add(p(9, nthMonday(9, 3))); s.add(p(10, nthMonday(10, 2)));
+  const k = y - 1980;
+  s.add(p(3, Math.floor(20.8431 + 0.242194 * k - Math.floor(k / 4)))); // 春分の日
+  s.add(p(9, Math.floor(23.2488 + 0.242194 * k - Math.floor(k / 4)))); // 秋分の日
+  for (const h of [...s]) { // 祝日にはさまれた平日は国民の休日
+    const mid = addDays(parseYmd(h), 1);
+    if (s.has(ymd(addDays(parseYmd(h), 2))) && !s.has(ymd(mid)) && mid.getDay() !== 0) s.add(ymd(mid));
+  }
+  for (const h of [...s].sort()) { // 日曜の祝日は次の平日が振替休日
+    if (parseYmd(h).getDay() !== 0) continue;
+    let d = addDays(parseYmd(h), 1);
+    while (s.has(ymd(d))) d = addDays(d, 1);
+    s.add(ymd(d));
+  }
+  return (_holidays[y] = s);
+}
+const isHoliday = date => holidaysOf(+date.slice(0, 4)).has(date);
+
+function gomiRule(date) {
+  const d = parseYmd(date), dow = d.getDay(), nth = Math.ceil(d.getDate() / 7), m = d.getMonth() + 1;
+  const codes = [], notes = [];
+  if (dow === 1 || dow === 4) codes.push('moyasu');
+  if (dow === 3) codes.push('J');
+  if (dow === 3 && nth === 2) codes.push('funen', 'tokutei');
+  if (dow === 5 && nth === 2) codes.push('E', 'F', 'G');
+  if (dow === 2 && nth === 4 && [2, 5, 8, 11].includes(m)) codes.push('keikou');
+  if (dow === 2 && GOMI_TUE[nth]) {
+    if (isHoliday(date)) notes.push(`祝日やから${GOMI_TUE[nth].map(gomiName).join('・')}は${m === 5 ? '前の' : 'その週の'}金曜に振替になりそう`);
+    else codes.push(...GOMI_TUE[nth]);
+  }
+  if (dow === 5) {
+    // 火曜が祝日やったら、火曜の資源物は金曜に振替。ふだんは同じ週の金曜、
+    // ゴールデンウィーク（5月）は前の金曜（市の2026年度カレンダーがそうなっとる）
+    for (const tue of [addDays(d, -3), addDays(d, 4)]) {
+      const gw = tue.getMonth() === 4;
+      if ((tue > d) !== gw) continue;
+      const tn = Math.ceil(tue.getDate() / 7);
+      if (GOMI_TUE[tn] && isHoliday(ymd(tue))) {
+        codes.push(...GOMI_TUE[tn]);
+        notes.push(`${GOMI_TUE[tn].map(gomiName).join('・')}は${md(tue)}（火）が祝日の振替（予想）`);
+      }
+    }
+  }
+  if (isHoliday(date) && codes.some(c => ['funen', 'tokutei', 'E', 'F', 'G'].includes(c))) notes.push('祝日やから変わるかも');
+  const md2 = date.slice(5);
+  if (md2 >= '12-29' || md2 <= '01-03') notes.push('年末年始は変わるかも');
+  codes.sort((a, b) => GOMI_ORDER.indexOf(a) - GOMI_ORDER.indexOf(b));
+  return { codes, notes };
+}
+// その日のごみ：{ codes, pred（予想か）, notes }
+function gomiInfo(date) {
+  if (gomiInData(date)) return { codes: GOMI_DATES[date] || [], pred: false, notes: [] };
+  return { ...gomiRule(date), pred: true };
+}
+const gomiOn = date => gomiInfo(date).codes;
+function gomiNext(code, from, count = 1) {
+  const out = [];
+  for (let k = 0; k < 800 && out.length < count; k++) {
+    const d = ymd(addDays(parseYmd(from), k));
+    if (gomiOn(d).includes(code)) out.push(d);
+  }
+  return count === 1 ? out[0] : out;
 }
 const gomiName = c => (GOMI_CATS[c]?.short || GOMI_CATS[c]?.name || c);
+
+// ============================================================
+// これ何ごみ？ 検索
+//   品目名・読みがな・言い換え（キャップ→ふた など）で探す。ぴったりがなかったら似とるものも出す
+// ============================================================
+const GOMI_SYNONYMS = [
+  ['ふた', 'キャップ', '蓋', 'フタ'], ['びん', '瓶'], ['かん', '缶'],
+  ['段ボール', 'ダンボール', 'だんぼーる'], ['プラスチック', 'プラ', 'ぷらすちっく'], ['トレイ', 'トレー', 'とれい'],
+  ['買い物袋', 'レジ袋', 'ビニール袋', 'ポリ袋'], ['電池', 'バッテリー'], ['スプレー', 'エアゾール', 'スプレー缶'],
+  ['ガスボンベ', 'ボンベ', 'ガス缶', 'カセットボンベ'], ['布団', 'ふとん', 'フトン'], ['包丁', 'ナイフ', '刃物'],
+  ['靴', 'シューズ', 'スニーカー'], ['衣類', '服', '洋服', 'シャツ', 'ズボン'], ['携帯電話', 'スマホ', 'スマートフォン', 'ケータイ'],
+  ['パソコン', 'pc', 'ノートパソコン'], ['椅子', 'いす', 'イス', 'チェア'], ['タンス', 'たんす', '箪笥'],
+  ['保冷剤', 'アイスノン', '保冷'], ['使い捨てカイロ', 'カイロ'], ['ライター', 'チャッカマン'], ['電球', 'led', '蛍光灯', 'ライト'],
+  ['草', 'くさ', '落ち葉', 'おちば', '葉っぱ', 'はっぱ', '雑草', 'ざっそう'], ['枝', 'えだ', '木の枝', '剪定', 'せんてい'],
+  ['食用油', 'てんぷら油', '天ぷら油', 'サラダ油', '油', 'あぶら'],
+  ['紙パック', '牛乳パック', 'ジュースパック'], ['新聞', '新聞紙'], ['雑誌', '本', 'マンガ', '漫画'],
+  ['生ごみ', '残飯', '食べ残し', '野菜くず'], ['おむつ', 'オムツ'], ['ハンガー', 'はんがー'],
+  ['テレビ', 'tv'], ['冷蔵庫', '冷凍庫'], ['エアコン', 'クーラー'], ['ストーブ', 'ヒーター'], ['自転車', 'チャリ'],
+  ['フライパン', 'ふらいぱん'], ['鍋', 'なべ', 'ナベ'], ['皿', 'さら', 'お皿'], ['茶わん', '茶碗', 'ちゃわん'],
+  ['発泡スチロール', 'スチロール', '発泡'], ['乾燥剤', 'シリカゲル'], ['化粧品', 'コスメ', '化粧'],
+  ['歯ブラシ', 'はぶらし'], ['傘', 'かさ', 'カサ'], ['ガラス', 'がらす'], ['マットレス', 'ベッド'],
+];
+// 比べるための形：NFKC・小文字・カタカナ→ひらがな・記号やかっこを取る
+const gomiFold = s => kanaFold(s || '').replace(/[\s・、。,，.．()（）\[\]［］「」『』〔〕/／\-－―‐~～]/g, '');
+let GOMI_INDEX;
+function gomiIndex() {
+  if (!GOMI_INDEX) {
+    GOMI_INDEX = GOMI_ITEMS.map(([n, c, note, y]) => ({ n, c, note, f: gomiFold(n), y: gomiFold(y), nf: gomiFold(note) }));
+  }
+  return GOMI_INDEX;
+}
+let SYN_FOLDED; // 使うときに作る（読み込みの時点では norm がまだない）
+function gomiVariants(q) {
+  SYN_FOLDED ||= GOMI_SYNONYMS.map(g => g.map(gomiFold));
+  const out = new Set([q]);
+  for (const g of SYN_FOLDED) {
+    for (const w of g) {
+      if (w && q.includes(w)) for (const o of g) if (o !== w) out.add(q.replace(w, o));
+    }
+  }
+  return [...out];
+}
+const bigrams = s => { const b = new Set(); for (let i = 0; i < s.length - 1; i++) b.add(s.slice(i, i + 2)); return b; };
+function gomiScoreWord(it, word) {
+  let best = 0;
+  for (const v of gomiVariants(word)) {
+    if (!v) continue;
+    let s = 0;
+    if (it.f === v || it.y === v) s = 100;
+    else if (it.f.startsWith(v) || it.y.startsWith(v)) s = 90;
+    // 2文字以下が言葉の途中に当たるのは、たまたまのことが多い（くさ→リュック「サッ」ク）
+    else if (it.f.includes(v) || it.y.includes(v)) {
+      // 「蛍光灯のかさ」みたいに「の」の後ろなら言葉の頭やから当たりにする
+      const atWord = [it.f, it.y].some(t => t.includes('の' + v));
+      s = v.length <= 2 && !atWord ? 60 : 80;
+    }
+    else if (v.length >= 2 && it.nf.includes(v)) s = 30; // 出し方のポイントの中に出てくる
+    else if (v.length >= 3) { // 似とる言葉（2文字ずつの重なり）
+      const qb = bigrams(v);
+      const hit = Math.max(...[it.f, it.y].map(t => { const tb = bigrams(t); let n = 0; qb.forEach(x => tb.has(x) && n++); return n / qb.size; }));
+      if (hit >= 0.6) s = Math.round(40 * hit);
+    }
+    best = Math.max(best, s);
+  }
+  return best;
+}
+function gomiSearch(query) {
+  const words = norm(query).split(/\s+/).map(gomiFold).filter(Boolean);
+  if (!words.length) return [];
+  const run = ws => gomiIndex()
+    .map(it => ({ it, score: Math.min(...ws.map(w => gomiScoreWord(it, w))) }))
+    .filter(r => r.score > 0);
+  let hits = run(words);
+  // 「ペットボトルのキャップ」みたいに「の」でつながっとって当たらんときは、分けて探す。
+  // 捨てたいのは後ろ（キャップ）やから後ろを重く、前（ペットボトル）は関係ありそうなものとして軽く
+  if (!hits.some(h => h.score >= 80)) {
+    const parts = words.flatMap(w => w.split('の')).filter(p => p.length >= 2);
+    if (parts.length > 1) {
+      const seen = new Map(hits.map(h => [h.it, h.score]));
+      parts.forEach((p, i) => {
+        const weight = i === parts.length - 1 ? 0.95 : 0.7;
+        for (const h of run([p])) seen.set(h.it, Math.max(seen.get(h.it) || 0, Math.round(h.score * weight)));
+      });
+      hits = [...seen].map(([it, score]) => ({ it, score }));
+    }
+  }
+  return hits.sort((a, b) => b.score - a.score || a.it.f.length - b.it.f.length);
+}
+// よう迷うもの（押したら検索）
+const GOMI_QUICK = ['電池', 'スプレー缶', 'キャップ', '布団', '傘', '電球', 'フライパン', '食用油', '発泡スチロール', 'ハンガー', '保冷剤', 'カイロ', '充電器', '植木鉢'];
 const gomiChip = (c, big) => `<span class="gchip${big ? ' big' : ''}" style="--c:${GOMI_CATS[c]?.color || '#888'}">${esc(big ? GOMI_CATS[c]?.name || c : gomiName(c))}</span>`;
 const gomiDay = date => `${md(parseYmd(date))}（${'日月火水木金土'[parseYmd(date).getDay()]}）`;
 const kanaFold = s => norm(s).toLowerCase().replace(/[ァ-ヶ]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x60));
@@ -65,19 +234,24 @@ function renderGomi(el) {
   const today = ymd(new Date());
   const tomorrow = ymd(addDays(new Date(), 1));
   if (!ui.gomiMonth) ui.gomiMonth = today.slice(0, 7);
-  const outOfData = today > gomiLast();
 
-  // これからの収集日（2週間）
-  const upcoming = Array.from({ length: 14 }, (_, k) => ymd(addDays(new Date(), k))).filter(d => gomiOn(d).length);
+  // これからの収集日（2週間）。祝日の注意だけの日も出す
+  const upcoming = Array.from({ length: 14 }, (_, k) => ymd(addDays(new Date(), k)))
+    .filter(d => { const g = gomiInfo(d); return g.codes.length || g.notes.length; });
+  const predTag = g => (g.pred ? '<span class="gpred" title="曜日のきまりから出した予想">予想</span>' : '');
+  const noteLine = g => (g.notes.length ? `<div class="gnote">⚠ ${esc(g.notes.join('。'))}</div>` : '');
 
-  const dayCard = (label, date) => `
+  const dayCard = (label, date) => {
+    const g = gomiInfo(date);
+    return `
     <div class="gday${date === today ? ' today' : ''}">
-      <div class="gday-label">${label}<small>${gomiDay(date)}</small></div>
-      ${gomiOn(date).length ? gomiOn(date).map(c => gomiChip(c, true)).join('') : '<p class="gnone">なし</p>'}
+      <div class="gday-label">${label}<small>${gomiDay(date)}</small>${predTag(g)}</div>
+      ${g.codes.length ? g.codes.map(c => gomiChip(c, true)).join('') : '<p class="gnone">なし</p>'}
+      ${noteLine(g)}
     </div>`;
+  };
 
   el.innerHTML = `
-    ${outOfData ? `<div class="callout">この先のカレンダーがまだ入っとらん（${gomiDay(gomiLast())}まで）。市のカレンダーが新しくなったら更新するで。<a href="https://www.city.koshi.lg.jp/dynamic/cal_recycle/pub/default.aspx?c_id=47&lmst=1&smst=4" target="_blank" rel="noopener">市のカレンダー</a></div>` : ''}
     <div class="gtoday">
       ${dayCard('今日', today)}
       ${dayCard('明日', tomorrow)}
@@ -86,17 +260,18 @@ function renderGomi(el) {
 
     <section class="gsec">
       <h3 class="grp">🔍 これ何ごみ？</h3>
-      <input type="search" id="gomiQuery" placeholder="品目名で検索（例：電池、フライパン、ふとん）" value="${esc(ui.gomiQuery || '')}" autocomplete="off">
+      <input type="search" id="gomiQuery" placeholder="品目名で検索（ひらがなでも。例：でんち、ふとん）" value="${esc(ui.gomiQuery || '')}" autocomplete="off">
+      <div class="tag-bar gquick">${GOMI_QUICK.map(w => `<button type="button" class="chip" data-act="gomiQuick" data-q="${esc(w)}">${esc(w)}</button>`).join('')}</div>
       <div id="gomiResults"></div>
     </section>
 
     <section class="gsec">
       <h3 class="grp">📅 これからの2週間</h3>
-      ${upcoming.length ? `<div class="gupcoming">${upcoming.map(d => `
+      ${upcoming.length ? `<div class="gupcoming">${upcoming.map(d => { const g = gomiInfo(d); return `
         <div class="grow${d === today ? ' today' : ''}">
           <span class="gdate"><b>${'日月火水木金土'[parseYmd(d).getDay()]}</b>${md(parseYmd(d))}</span>
-          <span class="gchips">${gomiOn(d).map(c => gomiChip(c)).join('')}</span>
-        </div>`).join('')}</div>` : '<p class="empty">データがない</p>'}
+          <span class="gchips">${g.codes.map(c => gomiChip(c)).join('')}${predTag(g)}${noteLine(g)}</span>
+        </div>`; }).join('')}</div>` : '<p class="empty">収集日がない</p>'}
     </section>
 
     <section class="gsec">
@@ -180,7 +355,7 @@ function renderGomi(el) {
           <li>合志市 環境衛生課：<a href="tel:0962481202">096-248-1202</a>（平日 8:30〜17:15）</li>
           <li><a href="https://www.city.koshi.lg.jp/kiji00320583/index.html" target="_blank" rel="noopener">冊子「ごみの分け方・出し方」</a>・<a href="https://www.city.koshi.lg.jp/dynamic/cal_recycle/pub/default.aspx?c_id=47&lmst=1&smst=4" target="_blank" rel="noopener">市のごみカレンダー（地区4）</a></li>
         </ul>
-        <p class="hint">収集日は ${gomiDay(Object.keys(GOMI_DATES).sort()[0])}〜${gomiDay(gomiLast())} の分が入っとる（合志市のサイトから取ってきたもの）。</p>
+        <p class="hint">${gomiDay(GOMI_KEYS[0])}〜${gomiDay(gomiLast())} は合志市のカレンダーそのまま。それより先は曜日のきまりと祝日から出した<b>予想</b>やから、祝日や年末年始は市のカレンダーで確かめてくれや。</p>
       </div>
     </section>`;
   renderGomiSearch();
@@ -191,21 +366,27 @@ function renderGomi(el) {
 function renderGomiSearch() {
   const box = $('#gomiResults');
   if (!box) return;
-  const q = kanaFold(ui.gomiQuery || '');
-  if (!q) { box.innerHTML = ''; return; }
+  if (!norm(ui.gomiQuery)) { box.innerHTML = ''; return; }
   const today = ymd(new Date());
-  const hits = GOMI_ITEMS.filter(([n]) => kanaFold(n).includes(q))
-    .sort((a, b) => kanaFold(a[0]).indexOf(q) - kanaFold(b[0]).indexOf(q) || a[0].length - b[0].length);
-  box.innerHTML = hits.length ? `
-    <p class="hint">${hits.length} 件${hits.length > 30 ? '（上から30件）' : ''}</p>
-    ${hits.slice(0, 30).map(([n, c, note]) => {
-      const next = GOMI_CATS[c] && !GOMI_CATS[c].list ? gomiNext(c, today) : null;
-      return `<div class="gitem">
-        <div class="gitem-head"><b>${esc(n)}</b>${gomiChip(c)}</div>
-        ${next ? `<div class="gitem-next">次に出せるのは <b>${gomiDay(next)}</b></div>` : ''}
-        ${note ? `<div class="gitem-note">${esc(note).replace(/\n/g, '<br>')}</div>` : ''}
-      </div>`;
-    }).join('')}` : `<p class="empty">見つからんかった。市の表は漢字が多いから、漢字やカタカナでも試してくれや（例：でんち→電池、なべ→鍋）</p>`;
+  const hits = gomiSearch(ui.gomiQuery);
+  const exact = hits.filter(h => h.score >= 80);
+  const near = hits.filter(h => h.score < 80);
+  // 名前に当たったのが少ないときは、関係ありそうなもの・似とるものも出す
+  const shown = [...exact.slice(0, 30), ...(exact.length < 8 ? near.slice(0, 12 - Math.min(exact.length, 8)) : [])];
+  const card = ({ it }) => {
+    const next = GOMI_CATS[it.c] && !GOMI_CATS[it.c].list ? gomiNext(it.c, today) : null;
+    return `<div class="gitem">
+      <div class="gitem-head"><b>${esc(it.n)}</b>${gomiChip(it.c)}</div>
+      ${next ? `<div class="gitem-next">次に出せるのは <b>${gomiDay(next)}</b></div>` : ''}
+      ${it.note ? `<div class="gitem-note">${esc(it.note).replace(/\n/g, '<br>')}</div>` : ''}
+    </div>`;
+  };
+  const exactShown = shown.filter(h => h.score >= 80);
+  const nearShown = shown.filter(h => h.score < 80);
+  box.innerHTML = shown.length ? `
+    ${exactShown.length ? `<p class="hint">${exact.length} 件${exact.length > 30 ? '（上から30件）' : ''}</p>${exactShown.map(card).join('')}` : ''}
+    ${nearShown.length ? `<p class="hint gnear">${exactShown.length ? 'ほかに関係ありそうなもの' : 'ぴったりのはなかった。近いのはこれ'}</p>${nearShown.map(card).join('')}` : ''}`
+    : `<p class="empty">見つからんかった。別の言い方で試すか、下の「曜日のきまり」から種類を選ぶと、その分け方の品目が全部見られるで。</p>`;
 }
 
 // ---- 月のカレンダー ----
@@ -215,26 +396,30 @@ function renderGomiCal() {
   const [y, m] = ui.gomiMonth.split('-').map(Number);
   const first = new Date(y, m - 1, 1);
   const today = ymd(new Date());
-  const keys = Object.keys(GOMI_DATES).sort();
-  const minM = keys[0].slice(0, 7), maxM = keys.at(-1).slice(0, 7);
+  const minM = today.slice(0, 7) < GOMI_KEYS[0].slice(0, 7) ? today.slice(0, 7) : GOMI_KEYS[0].slice(0, 7);
   const cells = [];
+  let anyPred = false;
   for (let i = 0; i < first.getDay(); i++) cells.push('<div class="gc empty"></div>');
   for (let d = 1; d <= new Date(y, m, 0).getDate(); d++) {
     const date = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
     const dow = new Date(y, m - 1, d).getDay();
-    cells.push(`<button class="gc${date === today ? ' today' : ''}${date === ui.gomiSel ? ' sel' : ''}${dow === 0 ? ' sun' : dow === 6 ? ' sat' : ''}" data-act="gomiSel" data-date="${date}">
-      <span>${d}</span><span class="gdots">${gomiOn(date).map(c => `<i style="--c:${GOMI_CATS[c].color}"></i>`).join('')}</span></button>`);
+    const g = gomiInfo(date);
+    if (g.pred) anyPred = true;
+    cells.push(`<button class="gc${date === today ? ' today' : ''}${date === ui.gomiSel ? ' sel' : ''}${dow === 0 || isHoliday(date) ? ' sun' : dow === 6 ? ' sat' : ''}${g.pred ? ' pred' : ''}" data-act="gomiSel" data-date="${date}">
+      <span>${d}${g.notes.length ? '<sup>⚠</sup>' : ''}</span><span class="gdots">${g.codes.map(c => `<i style="--c:${GOMI_CATS[c].color}"></i>`).join('')}</span></button>`);
   }
   const sel = ui.gomiSel && ui.gomiSel.startsWith(ui.gomiMonth) ? ui.gomiSel : null;
+  const sg = sel && gomiInfo(sel);
   box.innerHTML = `
     <div class="card gcalcard">
       <div class="gcal-nav">
         <button class="icon-btn small" data-act="gomiMonth" data-d="-1"${ui.gomiMonth <= minM ? ' disabled' : ''} aria-label="前の月">‹</button>
         <b>${y}年${m}月</b>
-        <button class="icon-btn small" data-act="gomiMonth" data-d="1"${ui.gomiMonth >= maxM ? ' disabled' : ''} aria-label="次の月">›</button>
+        <button class="icon-btn small" data-act="gomiMonth" data-d="1" aria-label="次の月">›</button>
       </div>
+      ${anyPred ? '<p class="hint gpred-note">この月は曜日のきまりから出した<b>予想</b>（市のカレンダーが出たら入れ替えるで）</p>' : ''}
       <div class="gcal">${'日月火水木金土'.split('').map((w, i) => `<div class="gw${i === 0 ? ' sun' : i === 6 ? ' sat' : ''}">${w}</div>`).join('')}${cells.join('')}</div>
-      ${sel ? `<div class="gsel"><b>${gomiDay(sel)}</b> ${gomiOn(sel).length ? gomiOn(sel).map(c => gomiChip(c)).join('') : '収集なし'}</div>`
+      ${sel ? `<div class="gsel"><b>${gomiDay(sel)}</b> ${sg.codes.length ? sg.codes.map(c => gomiChip(c)).join('') : '収集なし'}${sg.pred ? '<span class="gpred">予想</span>' : ''}${sg.notes.length ? `<div class="gnote">⚠ ${esc(sg.notes.join('。'))}</div>` : ''}</div>`
         : '<p class="hint">日付を押したら、その日のごみが出るで</p>'}
       <div class="glegend">${GOMI_ORDER.map(c => `<span><i style="--c:${GOMI_CATS[c].color}"></i>${esc(gomiName(c))}</span>`).join('')}</div>
     </div>`;
@@ -244,14 +429,16 @@ function renderGomiCal() {
 function openGomiGuide(c) {
   const g = GOMI_CATS[c];
   const today = ymd(new Date());
-  const next = Object.keys(GOMI_DATES).sort().filter(d => d >= today && GOMI_DATES[d].includes(c)).slice(0, 4);
+  const next = gomiNext(c, today, 4);
+  const list = GOMI_ITEMS.filter(it => it[1] === c).map(it => it[0]);
   openSheet(`
     <div class="sheet-body">
       <h2 class="gguide-title" style="--c:${g.color}">${esc(g.name)}</h2>
       <p class="sub">${esc(g.when)} ・ ${esc(g.bag)}</p>
-      ${next.length ? `<div class="field">次の収集日<div class="gnext">${next.map(d => `<span>${gomiDay(d)}</span>`).join('')}</div></div>` : ''}
+      ${next.length ? `<div class="field">次の収集日<div class="gnext">${next.map(d => `<span${gomiInData(d) ? '' : ' class="pred"'}>${gomiDay(d)}${gomiInData(d) ? '' : '<small>予想</small>'}</span>`).join('')}</div></div>` : ''}
       <div class="field">出せるもの<p class="gguide-items">${esc(g.items)}</p></div>
       <div class="field">気をつけること<ul class="glist">${g.notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul></div>
+      ${list.length ? `<details class="field glist-all"><summary>この分け方の品目（市の表で ${list.length} 件）</summary><p>${list.map(esc).join('・')}</p></details>` : ''}
       <div class="sheet-actions"><span class="spacer"></span><button class="btn primary" data-act="close">閉じる</button></div>
     </div>`);
 }
@@ -259,6 +446,12 @@ function openGomiGuide(c) {
 const gomiActions = {
   gomiGuide: b => openGomiGuide(b.dataset.c),
   gomiSel: b => { ui.gomiSel = b.dataset.date; renderGomiCal(); },
+  gomiQuick: b => {
+    ui.gomiQuery = b.dataset.q;
+    const inp = $('#gomiQuery');
+    if (inp) inp.value = ui.gomiQuery;
+    renderGomiSearch();
+  },
   gomiMonth: b => {
     const [y, m] = ui.gomiMonth.split('-').map(Number);
     const d = new Date(y, m - 1 + Number(b.dataset.d), 1);
