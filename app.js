@@ -126,6 +126,7 @@ async function flush() {
     acceptServer(j.items);
     setSync('ok');
     retryMs = 0;
+    gomiMaybeFetch(); // ごみ出し情報が新しくなっとったら読み直す（gomi.js）
     if (pending.length) scheduleFlush();
   } catch (e) {
     if (e.message === '混んどる') {

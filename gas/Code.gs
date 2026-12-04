@@ -39,6 +39,10 @@ function handle_(e) {
   if (/^ここを合言/.test(PASSWORD)) return out_({ ok: false, error: 'Code.gs の PASSWORD 変えてくれや' });
   if (req.key !== PASSWORD) return out_({ ok: false, error: 'auth' });
 
+  // ごみ出し情報：市のサイトから取ってくる／保存してある分を渡す
+  if (req.action === 'gomiUpdate') return out_(gomiUpdate_());
+  if (req.action === 'gomiGet') return out_({ ok: true, gomi: gomiLoad_() });
+
   // 2人が同時に書くとシートが壊れるので順番待ち。空かんかったら「混んどる」で返す（アプリがあとで送り直す）
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(25000)) return out_({ ok: false, error: '混んどる' });
@@ -128,6 +132,114 @@ function describe_(k, v) {
     if (k.indexOf('ext:') === 0) return '買い物に追加：' + v.n;
     if (k.indexOf('chk:') === 0) return v === 'h' ? '家にある' : v === 0 ? '買う' : '買った';
     if (k.indexOf('stp:') === 0) return 'いつも家にある：' + v.n;
+    if (k === 'cfg:gomi') return 'ごみ出し情報を市のサイトから取得：' + v.from + '〜' + v.to + '（' + v.count + '品目）';
   } catch (err) { /* 説明が作れなくても保存はする */ }
   return '';
+}
+
+// ============================================================
+// ごみ出し情報（合志市 収集地区4：須屋など）
+//   アプリから直接は市のサイトを読めん（ブラウザの決まり）ので、ここで代わりに取ってくる。
+//   取ってきた分は「gomi」シートに保存して、アプリの「cfg:gomi」に取った日を書く（相手の端末もそれを見て読み直す）
+// ============================================================
+const CITY = 'https://www.city.koshi.lg.jp/dynamic';
+const GOMI_DISTRICT = 4;
+const GOMI_CAL_CODE = {
+  '燃やすごみ': 'moyasu', '不燃ごみ': 'funen', '特定品目': 'tokutei', '廃蛍光管': 'keikou', '廃蛍光管※拠点収集': 'keikou',
+  '資源物A（ビン・カン類）': 'A', '資源物A（ビン・缶）': 'A',
+  '資源物C（新聞紙・折込チラシ）': 'C', '資源物C（新聞紙・チラシ）': 'C',
+  '資源物D（雑誌・本・その他の紙）': 'D', '資源物D（雑誌・その他の紙）': 'D',
+  '資源物E（布類）': 'E', '資源物F（段ボール）': 'F', '資源物G（牛乳パック類）': 'G',
+  '資源物H（ペットボトル）': 'H', '資源物J（容器包装プラスチック等）': 'J',
+};
+const GOMI_ITEM_CODE = {
+  '燃やすごみ': 'moyasu', '不燃ごみ': 'funen', '特定品目': 'tokutei',
+  '資源物A': 'A', '資源物C': 'C', '資源物D': 'D', '資源物E': 'E', '資源物F': 'F', '資源物G': 'G', '資源物H': 'H', '資源物J': 'J',
+  '粗大ごみ（不燃性）': 'sodai', '粗大ごみ（可燃性）': 'sodai', '粗大ごみ（家電リサイクル）': 'kaden',
+  '適用処理困難物': 'konnan', '廃蛍光管（拠点回収)': 'keikou', '廃蛍光管（拠点回収）': 'keikou', '廃食用油（拠点回収）': 'oil',
+};
+
+function gomiFetch_(url) {
+  const res = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+  if (res.getResponseCode() !== 200) throw new Error('市のサイトから取れんかった（' + res.getResponseCode() + '）');
+  Utilities.sleep(300); // 市のサーバーに負担をかけんように
+  return res.getContentText('UTF-8');
+}
+function gomiDecode_(s) {
+  return s.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&nbsp;/g, ' ')
+    .replace(/[ \t]+/g, ' ').replace(/\n\s*/g, '\n').trim();
+}
+
+function gomiScrape_() {
+  const pad = function (n) { return ('0' + n).slice(-2); };
+  // カレンダー：今月から、まだ出とらん月が来るまで（最大14か月）
+  const dates = {};
+  const now = new Date();
+  for (let i = 0; i < 14; i++) {
+    const d = new Date(now.getFullYear(), now.getMonth() + i, 1);
+    const y = d.getFullYear(), m = d.getMonth() + 1;
+    const html = gomiFetch_(CITY + '/cal_recycle/pub/default.aspx?c_id=47&yy=' + y + '&mm=' + m + '&lmst=1&smst=' + GOMI_DISTRICT);
+    let found = 0;
+    html.split(/<td [^>]*class="gomiCal[^"]*"/).slice(1).forEach(function (cell) {
+      const body = cell.split('</td>')[0];
+      const day = body.match(/<strong>(\d+)<\/strong>/);
+      const alts = [];
+      body.replace(/alt="([^"]+)"/g, function (_, a) { alts.push(a); return _; });
+      if (!day || !alts.length) return;
+      dates[y + '-' + pad(m) + '-' + pad(+day[1])] = alts.map(function (a) { return GOMI_CAL_CODE[a] || a; });
+      found++;
+    });
+    if (!found) break;
+  }
+  // 分別表：全ページ
+  const items = [];
+  for (let pg = 1; pg <= 80; pg++) {
+    const html = gomiFetch_(CITY + '/word_l/pub/default.aspx?c_id=45&pg=' + pg);
+    const re = /<td class="name_wordL">([\s\S]*?)<\/td>\s*<td class="bunrui_wordL">([\s\S]*?)<\/td>\s*<td class="setsumei_wordL">([\s\S]*?)<\/td>/g;
+    const before = items.length;
+    let m;
+    while ((m = re.exec(html))) {
+      const cat = gomiDecode_(m[2]);
+      items.push([gomiDecode_(m[1]), GOMI_ITEM_CODE[cat] || cat, gomiDecode_(m[3])]);
+    }
+    const total = +((html.match(/全(\d+)件/) || [])[1] || 0);
+    if (items.length === before || (total && items.length >= total)) break;
+  }
+  return { dates: dates, items: items };
+}
+
+function gomiUpdate_() {
+  const g = gomiScrape_(); // 時間がかかる（1分くらい）ので、ロックの外でやる
+  const keys = Object.keys(g.dates).sort();
+  if (!keys.length) return { ok: false, error: '市のカレンダーが読めんかった（サイトの作りが変わったかも）' };
+  if (g.items.length < 100) return { ok: false, error: '市の分別表が読めんかった（サイトの作りが変わったかも）' };
+  const info = { at: new Date().toISOString(), from: keys[0], to: keys[keys.length - 1], days: keys.length, count: g.items.length };
+  g.info = info;
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(25000)) return { ok: false, error: '混んどる。もう一回押してくれや' };
+  try {
+    gomiSave_(g);
+    write_(sheet_(), [{ k: 'cfg:gomi', v: info }]);
+  } finally {
+    lock.releaseLock();
+  }
+  return { ok: true, info: info, gomi: g };
+}
+
+// 1つのセルには5万文字までしか入らんので、分けて入れる
+function gomiSave_(g) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sh = ss.getSheetByName('gomi') || ss.insertSheet('gomi');
+  const json = JSON.stringify(g);
+  const rows = [];
+  for (let i = 0; i < json.length; i += 40000) rows.push([json.slice(i, i + 40000)]);
+  sh.clear();
+  sh.getRange(1, 1, rows.length, 1).setNumberFormat('@').setValues(rows);
+}
+function gomiLoad_() {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('gomi');
+  if (!sh || sh.getLastRow() < 1) return null;
+  const json = sh.getRange(1, 1, sh.getLastRow(), 1).getValues().map(function (r) { return r[0]; }).join('');
+  try { return JSON.parse(json); } catch (err) { return null; }
 }

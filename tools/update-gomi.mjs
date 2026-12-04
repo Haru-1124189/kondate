@@ -109,16 +109,16 @@ for (let pg = 1; ; pg++) {
   if (items.length === before || items.length >= total) break;
 }
 
-// 品目名の読み（漢字のかたまりを tools/gomi-yomi.txt の読みに置き換える）→ ひらがなで検索できるように
-const yomiDict = Object.fromEntries(fs.readFileSync(path.join(ROOT, 'tools', 'gomi-yomi.txt'), 'utf8')
-  .split('\n').filter(l => !l.startsWith('#')).join(' ').split(/\s+/).filter(Boolean).map(p => p.split(':')));
+// 品目名の読み（漢字のかたまりを gomi-yomi.js の読みに置き換える）→ ひらがなで検索できるように
+const yomiText = fs.readFileSync(path.join(ROOT, 'gomi-yomi.js'), 'utf8').split('`')[1];
+const yomiDict = Object.fromEntries(yomiText.split(/\s+/).filter(Boolean).map(p => p.split(':')));
 const noYomi = new Set();
 for (const it of items) {
   const name = it[0].normalize('NFKC');
   if (!/[一-鿿々]/.test(name)) { it.push(''); continue; }
   it.push(name.replace(/[一-鿿々]+/g, k => yomiDict[k] || (noYomi.add(k), k)));
 }
-if (noYomi.size) console.log('読みがない漢字（tools/gomi-yomi.txt に足してくれ）:', [...noYomi].join(' '));
+if (noYomi.size) console.log('読みがない漢字（gomi-yomi.js に足してくれ）:', [...noYomi].join(' '));
 
 if (unknown.size) console.log('知らん種類:', [...unknown]);
 if (diffs.length) { console.log('ページと ics がずれとる日:'); diffs.forEach(d => console.log('  ' + d)); process.exit(1); }
